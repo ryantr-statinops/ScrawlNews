@@ -97,11 +97,12 @@ Scheduler/`--dry-run` và CI hardening đã hoàn thành. Telegram test delivery
 | 5 | Source reliability baseline | 12 category requests, RSS 12/12; extraction 0/240, `fallback_target` và recommendation được ghi trong report. | Hoàn thành |
 | 6 | Frontend coverage | V8 gate tối thiểu 80% cho lines/statements/functions/branches; đo được 99.87%/99.87%/84.23%/92.20%. | Hoàn thành |
 
-### Release 1.2 — Source Expansion
+### Release 1.2 — Source Expansion — COMPLETE (2026-12-30)
 
-- Chuẩn hóa source adapter interface và canonical article mapping.
-- Thêm Hacker News RSS, Reddit và custom RSS với per-source telemetry, timeout, dedup và circuit-breaker behavior.
-- Các guardrails Release 1.1 đã được xác minh; điều kiện tiên quyết này hoàn thành. Release 1.2 Source Expansion là giai đoạn kế tiếp theo roadmap.
+- [x] Chuẩn hóa source adapter interface (`SourceAdapter`, `resolve_source_adapter`), canonical article mapping (`map_entry_to_article`), timeout và URL deduplication (`dedup_articles`).
+- [x] Thêm Hacker News RSS (`HackerNewsAdapter`), Reddit (`RedditAdapter`), và custom RSS (`CustomRssAdapter` + `validate_source_url` / `validate_custom_rss_url`) với per-source telemetry (`source_type`, `circuit_state`) và per-source circuit-breaker (`get_source_breaker`).
+- [x] Cập nhật `/api/sources` validation/testing và `/sources` (`SourceManager`) hiển thị `source_type`, `circuit_state` và test feedback.
+- [x] Kiểm tra: backend `ruff`, `mypy`, `pytest --cov=src --cov-fail-under=85` (372 passed, 6 skipped, 89.02% coverage); frontend `npm audit --audit-level=high` (0 vulnerabilities), `lint`, `typecheck`, `test:coverage` (23 files, 112 tests, 91.06% statements / 94.77% lines), `build:client` và `build:ops` đều pass.
 
 ### Release 1.3 — News Intelligence
 
