@@ -1,9 +1,11 @@
 import calendar
 import hashlib
+import json
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import feedparser
 import httpx
@@ -270,9 +272,146 @@ class HackerNewsAdapter(RssFeedAdapter):
         )
 
 
+class RedditAdapter(RssFeedAdapter):
+    """Adapter for Reddit subreddit RSS/Atom and JSON feeds."""
+
+    source_type = "reddit"
+    default_timeout = 20.0
+    user_agent = "ScrawlNews/1.2 (+https://github.com/ryantran-statinops/ScrawlNews)"
+
+    @classmethod
+    def matches(cls, source: dict[str, Any]) -> bool:
+        url = str(source.get("url") or "").lower()
+        return (
+            source.get("source_type") == "reddit"
+            or url.startswith("reddit://")
+            or "reddit.com/r/" in url
+        )
+
+    @staticmethod
+    def _extract_subreddit(raw_url: str) -> str:
+        if raw_url.startswith("reddit://"):
+            sub = raw_url.removeprefix("reddit://").strip("/")
+            return sub.removeprefix("r/").split("/")[0] or "technology"
+        parts = [p for p in urlsplit(raw_url).path.split("/") if p]
+        if "r" in parts:
+            idx = parts.index("r")
+            if idx + 1 < len(parts):
+                return parts[idx + 1]
+        return "technology"
+
+    def build_url(self, source: dict[str, Any]) -> str:
+        raw_url = str(source.get("url") or "").strip()
+        if raw_url.startswith("reddit://"):
+            subreddit = self._extract_subreddit(raw_url)
+            return f"https://www.reddit.com/r/{subreddit}/.rss"
+        parsed = urlsplit(raw_url)
+        if not parsed.path.endswith((".rss", ".json")):
+            return raw_url.rstrip("/") + "/.rss"
+        return raw_url
+
+    async def fetch(
+        self,
+        source: dict[str, Any],
+        limit: int,
+        *,
+        timeout: float | None = None,
+        extract_content: ContentExtractor | None = None,
+    ) -> list[Article]:
+        if limit <= 0:
+            return []
+        feed_url = self.build_url(source)
+        subreddit = self._extract_subreddit(str(source.get("url") or ""))
+        source_name = source.get("name") or f"Reddit · r/{subreddit}"
+        category = source.get("category") or "technology"
+        text = await fetch_feed_text(
+            feed_url,
+            timeout=timeout or self.default_timeout,
+            headers={"User-Agent": self.user_agent},
+        )
+        if urlsplit(feed_url).path.endswith(".json"):
+            return await self._parse_json_feed(
+                text,
+                limit,
+                source_name=source_name,
+                category=category,
+                extract_content=extract_content,
+            )
+        entries = parse_rss_feed(text)
+        articles: list[Article] = []
+        seen_urls: set[str] = set()
+        for entry in entries:
+            url = canonicalize_url(entry.get("link", ""))
+            if url and url in seen_urls:
+                continue
+            if url:
+                seen_urls.add(url)
+            content = await extract_content(url) if (url and extract_content) else None
+            articles.append(
+                map_entry_to_article(
+                    url=url,
+                    title=entry.get("title", ""),
+                    source_name=source_name,
+                    category=category,
+                    content=content,
+                    published_at=entry_datetime(entry),
+                )
+            )
+            if len(articles) >= limit:
+                break
+        return dedup_articles(articles, limit=limit)
+
+    async def _parse_json_feed(
+        self,
+        text: str,
+        limit: int,
+        *,
+        source_name: str,
+        category: str,
+        extract_content: ContentExtractor | None = None,
+    ) -> list[Article]:
+        try:
+            payload = json.loads(text)
+            children = payload["data"]["children"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ScrawlerError("Invalid Reddit JSON response") from exc
+        articles: list[Article] = []
+        seen_urls: set[str] = set()
+        for item in children:
+            data = item.get("data") if isinstance(item, dict) else None
+            if not isinstance(data, dict):
+                continue
+            url = canonicalize_url(str(data.get("url") or ""))
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            created_utc = data.get("created_utc")
+            published_at = (
+                datetime.fromtimestamp(float(created_utc), tz=UTC)
+                if isinstance(created_utc, (int, float))
+                else None
+            )
+            selftext = str(data.get("selftext") or "").strip() or None
+            content = selftext or (await extract_content(url) if extract_content else None)
+            articles.append(
+                map_entry_to_article(
+                    url=url,
+                    title=str(data.get("title") or ""),
+                    source_name=source_name,
+                    category=category,
+                    content=content,
+                    published_at=published_at,
+                )
+            )
+            if len(articles) >= limit:
+                break
+        return dedup_articles(articles, limit=limit)
+
+
 ADAPTER_REGISTRY: list[type[SourceAdapter]] = [
     GoogleNewsAdapter,
     HackerNewsAdapter,
+    RedditAdapter,
     RssFeedAdapter,
 ]
 
