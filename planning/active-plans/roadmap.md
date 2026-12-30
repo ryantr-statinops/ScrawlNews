@@ -104,10 +104,13 @@ Scheduler/`--dry-run` và CI hardening đã hoàn thành. Telegram test delivery
 - [x] Cập nhật `/api/sources` validation/testing và `/sources` (`SourceManager`) hiển thị `source_type`, `circuit_state` và test feedback.
 - [x] Kiểm tra: backend `ruff`, `mypy`, `pytest --cov=src --cov-fail-under=85` (372 passed, 6 skipped, 89.02% coverage); frontend `npm audit --audit-level=high` (0 vulnerabilities), `lint`, `typecheck`, `test:coverage` (23 files, 112 tests, 91.06% statements / 94.77% lines), `build:client` và `build:ops` đều pass.
 
-### Release 1.3 — News Intelligence
+### Release 1.3 — News Intelligence — COMPLETE (2026-12-30)
 
-- Structured summarization output, similar-story dedup và entity extraction.
-- Feedback loop 👍/👎 với audit/opt-out rõ ràng.
+- [x] Mở rộng schema SQLite v10 (`summaries` structured fields, `articles` `cluster_id`/`duplicate_of`/`entities_json`, `article_feedback` + `feedback_audit_events`) tương thích ngược qua `migrate.py`.
+- [x] Structured JSON summarization (`headline`, `key_points`, `impact`, `source`, `entities`) với Pydantic validation và fallback sạch (`SynthesizerService`).
+- [x] Cross-source similar-story deduplication (`deduplicate_similar_stories`, `select_primary_articles`) và deterministic entity extraction (`extract_entities`, `populate_article_entities`) tích hợp vào `pipeline_run`.
+- [x] Feedback API (`/api/articles/{id}/feedback`, `/api/feedback/stats`, `/api/feedback/audit`) có audit trail và `opt_out` loại trừ khỏi learning signals + UI Client hiển thị structured summary, entities và nút 👍/👎 + opt-out.
+- [x] Kiểm tra: backend `ruff`, `mypy`, `pytest --cov=src --cov-fail-under=85` (387 passed, 6 skipped, 89.42% coverage); frontend `npm audit --audit-level=high` (0 vulnerabilities), `lint`, `typecheck`, `test:coverage` (24 files, 115 tests, 91.17% statements / 94.74% lines), `build:client` và `build:ops` đều pass.
 - Audio, multilingual và rich Telegram formatting giữ trong backlog cho đến khi có nhu cầu sản phẩm.
 
 ## References
