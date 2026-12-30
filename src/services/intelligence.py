@@ -45,6 +45,58 @@ _STOPWORDS = frozenset(
     }
 )
 _TOKEN_RE = re.compile(r"[^\W_]{2,}", re.UNICODE)
+_ENTITY_PHRASE_RE = re.compile(
+    r"\b(?:[A-Z]{2,}[A-Z0-9-]*|[A-Z][a-z][a-zA-Z0-9&.-]*(?:\s+(?:[A-Z][a-z][a-zA-Z0-9&.-]*|of)){0,3})\b"
+)
+_GENERIC_ENTITIES = frozenset(
+    {
+        "the",
+        "this",
+        "that",
+        "these",
+        "those",
+        "new",
+        "breaking",
+        "update",
+        "report",
+        "today",
+        "yesterday",
+        "tomorrow",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+        "how",
+        "why",
+        "what",
+        "when",
+        "where",
+        "who",
+        "after",
+        "before",
+        "theo",
+        "sau",
+        "trong",
+        "với",
+        "ngày",
+        "tin",
+    }
+)
 
 
 def _tokenize(text: str | None) -> set[str]:
@@ -117,3 +169,43 @@ def deduplicate_similar_stories(
 def select_primary_articles(articles: list[Article]) -> list[Article]:
     """Return canonical (non-duplicate) articles for summarization."""
     return [a for a in articles if not a.duplicate_of]
+
+
+def extract_entities(
+    title: str,
+    content: str | None = None,
+    *,
+    max_entities: int = 8,
+) -> list[str]:
+    """Deterministically extract key organizations, people, products, and acronyms."""
+    text = f"{title or ''}. {(content or '')[:1200]}"
+    seen: set[str] = set()
+    entities: list[str] = []
+    for match in _ENTITY_PHRASE_RE.finditer(text):
+        candidate = match.group(0).strip(" .,-")
+        if len(candidate) < 2:
+            continue
+        lowered = candidate.lower()
+        if lowered in _GENERIC_ENTITIES:
+            continue
+        # Strip leading generic word like "The OpenAI" -> "OpenAI"
+        parts = candidate.split()
+        if len(parts) > 1 and parts[0].lower() in _GENERIC_ENTITIES:
+            candidate = " ".join(parts[1:])
+            lowered = candidate.lower()
+            if len(candidate) < 2 or lowered in _GENERIC_ENTITIES:
+                continue
+        if lowered not in seen:
+            seen.add(lowered)
+            entities.append(candidate)
+            if len(entities) >= max_entities:
+                break
+    return entities
+
+
+def populate_article_entities(articles: list[Article]) -> list[Article]:
+    """Populate ``entities`` on articles that do not already have extracted entities."""
+    for article in articles:
+        if not article.entities:
+            article.entities = extract_entities(article.title, article.content)
+    return articles
