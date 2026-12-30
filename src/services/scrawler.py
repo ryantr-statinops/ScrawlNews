@@ -23,9 +23,39 @@ from src.services.source_adapters import (
     dedup_articles,
     resolve_source_adapter,
 )
+from src.utils.circuit_breaker import CircuitBreaker
 from src.utils.errors import ScrawlerError
 
 logger = logging.getLogger(__name__)
+
+_source_breakers: dict[str, CircuitBreaker] = {}
+
+
+def get_source_breaker(
+    source_id: str,
+    failure_threshold: int = 3,
+    cooldown_seconds: float = 120.0,
+) -> CircuitBreaker:
+    """Return the per-source circuit breaker, creating one on first access."""
+    breaker = _source_breakers.get(source_id)
+    if breaker is None:
+        breaker = CircuitBreaker(
+            f"source:{source_id}",
+            failure_threshold=failure_threshold,
+            cooldown_seconds=cooldown_seconds,
+        )
+        _source_breakers[source_id] = breaker
+    return breaker
+
+
+def reset_source_breakers() -> None:
+    """Clear all per-source circuit breakers (primarily for test isolation)."""
+    _source_breakers.clear()
+
+
+def get_source_breaker_states() -> dict[str, dict]:
+    """Return a snapshot of all tracked per-source circuit breaker states."""
+    return {source_id: breaker.to_dict() for source_id, breaker in _source_breakers.items()}
 
 
 def _decode_legacy_google_news_url(token: str) -> str | None:
@@ -189,7 +219,26 @@ class ScrawlerService(BaseService):
 
     async def _fetch_with_event(self, source: dict, limit: int) -> list[Article]:
         started = perf_counter()
+        source_id = source["id"]
         adapter = resolve_source_adapter(source)
+        breaker = get_source_breaker(source_id)
+        if not breaker.allow_request():
+            self.fetch_events.append(
+                {
+                    "source_id": source_id,
+                    "source_name": source["name"],
+                    "source_type": adapter.source_type,
+                    "category": source.get("category"),
+                    "country": source.get("country") or settings.news_country,
+                    "status": "circuit_open",
+                    "circuit_state": breaker.state.value,
+                    "fetched_count": 0,
+                    "article_urls": [],
+                    "latency_ms": 0,
+                    "error": "CircuitOpen",
+                }
+            )
+            raise ScrawlerError(f"Source circuit breaker is open for {source_id}", retryable=False)
         try:
             if adapter.source_type in {"google_news", "rss"}:
                 articles = await self.fetch_rss(
@@ -207,13 +256,16 @@ class ScrawlerService(BaseService):
                     extract_content=self.extract_content,
                 )
         except ScrawlerError as exc:
+            breaker.record_failure()
             self.fetch_events.append(
                 {
-                    "source_id": source["id"],
+                    "source_id": source_id,
                     "source_name": source["name"],
+                    "source_type": adapter.source_type,
                     "category": source.get("category"),
                     "country": source.get("country") or settings.news_country,
                     "status": "failed",
+                    "circuit_state": breaker.state.value,
                     "fetched_count": 0,
                     "article_urls": [],
                     "latency_ms": round((perf_counter() - started) * 1000),
@@ -221,13 +273,16 @@ class ScrawlerService(BaseService):
                 }
             )
             raise
+        breaker.record_success()
         self.fetch_events.append(
             {
-                "source_id": source["id"],
+                "source_id": source_id,
                 "source_name": source["name"],
+                "source_type": adapter.source_type,
                 "category": source.get("category"),
                 "country": source.get("country") or settings.news_country,
                 "status": "success",
+                "circuit_state": breaker.state.value,
                 "fetched_count": len(articles),
                 "article_urls": [article.url for article in articles],
                 "latency_ms": round((perf_counter() - started) * 1000),
