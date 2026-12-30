@@ -10,6 +10,7 @@ from src.api.routes import (
     articles,
     config,
     digests,
+    feedback,
     health,
     logs,
     metrics,
@@ -69,4 +70,5 @@ app.include_router(analytics.router)
 app.include_router(agent.router)
 app.include_router(sources.router)
 app.include_router(digests.router)
+app.include_router(feedback.router)
 app.include_router(metrics.router)
