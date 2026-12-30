@@ -12,6 +12,9 @@ from urllib.parse import quote, urlparse
 import feedparser
 import httpx
 import trafilatura
+from lxml import etree
+from lxml import html as lxml_html
+from readability import Document
 from urllib3.exceptions import HTTPError
 
 from src.config import settings
@@ -115,6 +118,19 @@ async def resolve_google_news_url(url: str) -> str:
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
         logger.warning("Failed to resolve Google News URL; keeping original", exc_info=True)
     return url
+
+
+def _extract_with_readability(html: str) -> str | None:
+    """Fallback article text extractor using readability-lxml."""
+    try:
+        summary_html = Document(html).summary()
+        if not summary_html:
+            return None
+        text = " ".join(lxml_html.fromstring(summary_html).text_content().split())
+        return text or None
+    except (ValueError, TypeError, etree.Error):
+        logger.warning("Readability fallback failed", exc_info=True)
+        return None
 
 
 class ScrawlerService(BaseService):
@@ -324,15 +340,15 @@ class ScrawlerService(BaseService):
         return articles
 
     async def extract_content(self, url: str) -> str | None:
+        resolved_url = await resolve_google_news_url(url)
         try:
-            downloaded = trafilatura.fetch_url(url)
+            downloaded = trafilatura.fetch_url(resolved_url)
             if downloaded is None:
                 return None
             content = trafilatura.extract(downloaded, include_links=True)
             if content:
                 return content
-            # fallback Readability is omitted for Stage 2 stub
-            return None
+            return _extract_with_readability(downloaded)
         except (HTTPError, OSError):
             logger.warning("Article extraction unavailable; retaining title", exc_info=True)
             return None
