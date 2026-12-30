@@ -170,3 +170,36 @@ async def test_resolve_google_news_url_error_returns_original():
         mock.return_value.__aenter__.return_value = client
         client.get.side_effect = httpx.ConnectError("timeout")
         assert await resolve_google_news_url(gnews_url) == gnews_url
+
+
+@pytest.mark.asyncio
+async def test_extract_content_resolves_google_news_url_and_uses_readability_fallback():
+    service = ScrawlerService()
+    gnews_url = "https://news.google.com/rss/articles/CBMiTestToken?oc=5"
+    resolved_url = "https://vnexpress.net/tin-cong-nghe-viet-nam-4800000.html"
+    html = (
+        "<html><head><title>Tin công nghệ</title></head><body>"
+        "<article><h1>Công nghệ Việt Nam</h1>"
+        "<p>Đây là nội dung bài viết tiếng Việt đủ dài để readability trích xuất thành công.</p>"
+        "</article></body></html>"
+    )
+    with patch("src.services.scrawler.resolve_google_news_url", AsyncMock(return_value=resolved_url)) as mock_resolve:
+        with patch("trafilatura.fetch_url", return_value=html) as mock_fetch:
+            with patch("trafilatura.extract", return_value=None):
+                result = await service.extract_content(gnews_url)
+
+    mock_resolve.assert_awaited_once_with(gnews_url)
+    mock_fetch.assert_called_once_with(resolved_url)
+    assert result is not None
+    assert "nội dung bài viết tiếng Việt" in result
+
+
+@pytest.mark.asyncio
+async def test_extract_content_readability_handles_invalid_html():
+    service = ScrawlerService()
+    with patch("src.services.scrawler.resolve_google_news_url", AsyncMock(return_value="https://example.com")):
+        with patch("trafilatura.fetch_url", return_value="<html><body></body></html>"):
+            with patch("trafilatura.extract", return_value=None):
+                with patch("src.services.scrawler.Document", side_effect=ValueError("bad html")):
+                    result = await service.extract_content("https://example.com")
+    assert result is None
