@@ -2,6 +2,7 @@ import { createRouter, createRootRoute, createRoute, Outlet } from "@tanstack/re
 import { OpsShell } from "./components/layout/OpsShell";
 import { RunsPage } from "./routes/runs";
 import { HealthPage } from "./routes/health";
+import { SourcesPage } from "./routes/sources";
 
 function Placeholder({ title }: { title: string }) { return <div><h1>{title}</h1><p>Operations workspace is being migrated.</p></div>; }
 const rootRoute = createRootRoute({ component: () => <OpsShell><Outlet /></OpsShell> });
@@ -9,7 +10,7 @@ const route = (path: string, component: () => JSX.Element) => createRoute({ getP
 const routeTree = rootRoute.addChildren([
   route("/", () => <Placeholder title="Operations overview" />),
   route("/runs", RunsPage),
-  route("/sources", () => <Placeholder title="Sources" />),
+  route("/sources", SourcesPage),
   route("/health", HealthPage),
   route("/telemetry", () => <Placeholder title="Telemetry" />),
   route("/failures", () => <Placeholder title="Failures" />),
