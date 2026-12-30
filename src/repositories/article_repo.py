@@ -1,7 +1,8 @@
+import json
 import sqlite3
 from pathlib import Path
 
-from src.repositories.migrate import run_migrations
+from src.repositories.migrate import decode_json_list, run_migrations
 
 
 class ArticleRepository:
@@ -25,7 +26,10 @@ class ArticleRepository:
                     content TEXT,
                     fetched_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                     published_at DATETIME,
-                    summarized INTEGER DEFAULT 0
+                    summarized INTEGER DEFAULT 0,
+                    cluster_id TEXT,
+                    duplicate_of TEXT,
+                    entities_json TEXT
                 )
                 """
             )
@@ -38,6 +42,9 @@ class ArticleRepository:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_articles_category ON articles(category)")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_articles_published_at ON articles(published_at DESC)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_articles_cluster_id ON articles(cluster_id)"
             )
 
     def cleanup_old(self, days: int = 7):
@@ -70,9 +77,15 @@ class ArticleRepository:
             fetched = datetime.utcnow().isoformat()
         elif hasattr(fetched, "isoformat"):
             fetched = fetched.isoformat()
+        entities = getattr(article, "entities", None) or []
         with sqlite3.connect(self.db_path) as conn:
             cur = conn.execute(
-                "INSERT INTO articles (id, url, title, source, category, raw_html, content, fetched_at, published_at, summarized) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                """
+                INSERT INTO articles (
+                    id, url, title, source, category, raw_html, content,
+                    fetched_at, published_at, summarized, cluster_id, duplicate_of, entities_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                """,
                 (
                     article.id,
                     article.url,
@@ -84,10 +97,39 @@ class ArticleRepository:
                     fetched,
                     getattr(article, "published_at", None),
                     getattr(article, "summarized", 0),
+                    getattr(article, "cluster_id", None),
+                    getattr(article, "duplicate_of", None),
+                    json.dumps(list(entities), ensure_ascii=False),
                 ),
             )
             conn.commit()
             return cur.rowcount > 0
+
+    def update_intelligence(
+        self,
+        article_id: str,
+        *,
+        cluster_id: str | None = None,
+        duplicate_of: str | None = None,
+        entities: list[str] | None = None,
+    ) -> None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                UPDATE articles
+                SET cluster_id = COALESCE(?, cluster_id),
+                    duplicate_of = COALESCE(?, duplicate_of),
+                    entities_json = COALESCE(?, entities_json)
+                WHERE id = ?
+                """,
+                (
+                    cluster_id,
+                    duplicate_of,
+                    json.dumps(list(entities), ensure_ascii=False) if entities is not None else None,
+                    article_id,
+                ),
+            )
+            conn.commit()
 
     def exists(self, url: str) -> bool:
         with sqlite3.connect(self.db_path) as conn:
@@ -98,7 +140,7 @@ class ArticleRepository:
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM articles WHERE id = ?", (article_id,)).fetchone()
-            return dict(row) if row else None
+            return self._row_to_dict(row) if row else None
 
     def get_unsummarized(self, limit: int = 20):
         with sqlite3.connect(self.db_path) as conn:
@@ -107,7 +149,7 @@ class ArticleRepository:
                 "SELECT * FROM articles WHERE summarized = 0 ORDER BY fetched_at ASC LIMIT ?",
                 (limit,),
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [self._row_to_dict(r) for r in rows]
 
     def mark_summarized(self, article_id: str):
         with sqlite3.connect(self.db_path) as conn:
@@ -126,7 +168,7 @@ class ArticleRepository:
                 "SELECT * FROM articles WHERE fetched_at >= datetime('now', ?) ORDER BY fetched_at DESC LIMIT ?",
                 (f"-{days} days", limit),
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [self._row_to_dict(r) for r in rows]
 
     def get_recent_by_category(self, category: str, days: int = 7, limit: int = 20):
         with sqlite3.connect(self.db_path) as conn:
@@ -135,4 +177,10 @@ class ArticleRepository:
                 "SELECT * FROM articles WHERE category = ? AND fetched_at >= datetime('now', ?) ORDER BY fetched_at DESC LIMIT ?",
                 (category, f"-{days} days", limit),
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [self._row_to_dict(r) for r in rows]
+
+    @staticmethod
+    def _row_to_dict(row: sqlite3.Row) -> dict:
+        data = dict(row)
+        data["entities"] = decode_json_list(data.pop("entities_json", None))
+        return data

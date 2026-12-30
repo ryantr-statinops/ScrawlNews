@@ -1,7 +1,8 @@
+import json
 import sqlite3
 from pathlib import Path
 
-from src.repositories.migrate import run_migrations
+from src.repositories.migrate import decode_json_list, run_migrations
 
 
 class SummaryRepository:
@@ -21,6 +22,11 @@ class SummaryRepository:
                     summary_text TEXT NOT NULL,
                     model_used TEXT NOT NULL,
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    headline TEXT,
+                    key_points_json TEXT,
+                    impact TEXT,
+                    source TEXT,
+                    entities_json TEXT,
                     FOREIGN KEY(article_id) REFERENCES articles(id)
                 )
                 """
@@ -37,15 +43,27 @@ class SummaryRepository:
             created = datetime.utcnow().isoformat()
         elif hasattr(created, "isoformat"):
             created = created.isoformat()
+        key_points = getattr(summary, "key_points", None) or []
+        entities = getattr(summary, "entities", None) or []
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO summaries (id, article_id, summary_text, model_used, created_at) VALUES (?, ?, ?, ?, ?)",
+                """
+                INSERT OR REPLACE INTO summaries (
+                    id, article_id, summary_text, model_used, created_at,
+                    headline, key_points_json, impact, source, entities_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
                 (
                     summary.id,
                     summary.article_id,
                     summary.summary_text,
                     summary.model_used,
                     created,
+                    getattr(summary, "headline", None),
+                    json.dumps(list(key_points), ensure_ascii=False),
+                    getattr(summary, "impact", None),
+                    getattr(summary, "source", None),
+                    json.dumps(list(entities), ensure_ascii=False),
                 ),
             )
             conn.commit()
@@ -54,7 +72,7 @@ class SummaryRepository:
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM summaries WHERE id = ?", (summary_id,)).fetchone()
-            return dict(row) if row else None
+            return self._row_to_dict(row) if row else None
 
     def get_by_article(self, article_id: str):
         with sqlite3.connect(self.db_path) as conn:
@@ -63,7 +81,7 @@ class SummaryRepository:
                 "SELECT * FROM summaries WHERE article_id = ? ORDER BY created_at DESC",
                 (article_id,),
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [self._row_to_dict(r) for r in rows]
 
     def get_recent(self, days: int = 7, limit: int = 100):
         with sqlite3.connect(self.db_path) as conn:
@@ -72,7 +90,14 @@ class SummaryRepository:
                 "SELECT * FROM summaries WHERE created_at >= datetime('now', ?) ORDER BY created_at DESC LIMIT ?",
                 (f"-{days} days", limit),
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [self._row_to_dict(r) for r in rows]
+
+    @staticmethod
+    def _row_to_dict(row: sqlite3.Row) -> dict:
+        data = dict(row)
+        data["key_points"] = decode_json_list(data.pop("key_points_json", None))
+        data["entities"] = decode_json_list(data.pop("entities_json", None))
+        return data
 
     def count(self) -> int:
         with sqlite3.connect(self.db_path) as conn:
