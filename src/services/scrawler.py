@@ -1,13 +1,20 @@
 import asyncio
+import base64
 import calendar
 import hashlib
+import json
 import logging
+import re
 from datetime import UTC, datetime
 from time import perf_counter
+from urllib.parse import quote, urlparse
 
 import feedparser
 import httpx
 import trafilatura
+from lxml import etree
+from lxml import html as lxml_html
+from readability import Document
 from urllib3.exceptions import HTTPError
 
 from src.config import settings
@@ -25,6 +32,104 @@ def _entry_datetime(entry) -> datetime | None:
     try:
         return datetime.fromtimestamp(calendar.timegm(parsed), tz=UTC)
     except (TypeError, ValueError):
+        return None
+
+
+def _decode_legacy_google_news_url(token: str) -> str | None:
+    """Decode legacy base64/protobuf Google News article tokens directly."""
+    padded = token + "=" * (-len(token) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(padded)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if b"AU_yqL" in raw:
+        return None
+    match = re.search(rb"https?://[^\x00-\x1f\x7f-\xff]+", raw)
+    return match.group(0).decode("utf-8", errors="ignore") if match else None
+
+
+async def resolve_google_news_url(url: str) -> str:
+    """Resolve a news.google.com RSS article URL to its canonical publisher URL."""
+    parsed = urlparse(url)
+    if parsed.netloc != "news.google.com" or "/articles/" not in parsed.path:
+        return url
+
+    token = parsed.path.rsplit("/articles/", 1)[-1].split("?", 1)[0]
+    if not token:
+        return url
+
+    legacy_url = _decode_legacy_google_news_url(token)
+    if legacy_url:
+        return legacy_url
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=15) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            if urlparse(str(resp.url)).netloc != "news.google.com":
+                return str(resp.url)
+
+            m_sg = re.search(r'data-n-a-sg="([^"]+)"', resp.text)
+            m_ts = re.search(r'data-n-a-ts="([^"]+)"', resp.text)
+            if not (m_sg and m_ts):
+                return url
+
+            m_id = re.search(r'data-n-a-id="([^"]+)"', resp.text)
+            art_id = m_id.group(1) if m_id else token
+            inner_req = json.dumps(
+                [
+                    "garturlreq",
+                    [
+                        ["X", "X", ["X", "X"], None, None, 1, 1, "US:en", None, 1, None, None, None, None, None, 0, 1],
+                        "X",
+                        "X",
+                        1,
+                        [1, 1, 1],
+                        1,
+                        1,
+                        None,
+                        0,
+                        0,
+                        None,
+                        0,
+                    ],
+                    art_id,
+                    int(m_ts.group(1)) if m_ts.group(1).isdigit() else m_ts.group(1),
+                    m_sg.group(1),
+                ],
+                separators=(",", ":"),
+            )
+            payload = [["Fbv4je", inner_req]]
+            body = "f.req=" + quote(json.dumps([payload], separators=(",", ":")))
+            batch_resp = await client.post(
+                "https://news.google.com/_/DotsSplashUi/data/batchexecute",
+                content=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"},
+            )
+            batch_resp.raise_for_status()
+            for line in batch_resp.text.splitlines():
+                if "garturlres" not in line:
+                    continue
+                data = json.loads(line)
+                inner = json.loads(data[0][2])
+                if isinstance(inner, list) and len(inner) > 1 and isinstance(inner[1], str):
+                    if inner[1].startswith(("http://", "https://")):
+                        return inner[1]
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+        logger.warning("Failed to resolve Google News URL; keeping original", exc_info=True)
+    return url
+
+
+def _extract_with_readability(html: str) -> str | None:
+    """Fallback article text extractor using readability-lxml."""
+    try:
+        summary_html = Document(html).summary()
+        if not summary_html:
+            return None
+        text = " ".join(lxml_html.fromstring(summary_html).text_content().split())
+        return text or None
+    except (ValueError, TypeError, etree.Error):
+        logger.warning("Readability fallback failed", exc_info=True)
         return None
 
 
@@ -235,15 +340,15 @@ class ScrawlerService(BaseService):
         return articles
 
     async def extract_content(self, url: str) -> str | None:
+        resolved_url = await resolve_google_news_url(url)
         try:
-            downloaded = trafilatura.fetch_url(url)
+            downloaded = trafilatura.fetch_url(resolved_url)
             if downloaded is None:
                 return None
             content = trafilatura.extract(downloaded, include_links=True)
             if content:
                 return content
-            # fallback Readability is omitted for Stage 2 stub
-            return None
+            return _extract_with_readability(downloaded)
         except (HTTPError, OSError):
             logger.warning("Article extraction unavailable; retaining title", exc_info=True)
             return None

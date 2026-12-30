@@ -34,3 +34,9 @@ This file records dated implementation and verification milestones. It is not a 
 - Upgraded `vitest` and `@vitest/coverage-v8` from 3.2.6 to 4.1.11; updated the lockfile, including `source-map-js` 1.2.2.
 - On Node 20.19.0 / npm 10.8.2, `npm ci`, audit, lint, typecheck, 106 tests across 22 files, coverage, and Client/Ops builds passed. The audit reported zero vulnerabilities.
 - Coverage at that revision: 94.47% lines, 90.63% statements, 85.11% functions, and 87.43% branches. The build still emitted the existing JavaScript chunk-size warning.
+
+### 2026-12-30 — Phase 1: CI audit remediation, VN extraction, and safe Telegram default
+- **Frontend (`frontend/`)**: Resolved `npm audit` advisories (`npm audit fix`, `vite@7.3.8`, `vitest@4.1.12`, `@vitest/coverage-v8@4.1.12`, `jsdom@31`, `zod@4`), and updated `frontend/src/routes/config.tsx` validation for Zod v4. `npm audit --audit-level=high`, `npm run lint`, `npm run typecheck`, `npm run test:coverage` (22 test files), `npm run build:client`, and `npm run build:ops` all passed.
+- **Crawler (`src/services/scrawler.py`)**: Added Google News RSS redirect/batchexecute URL resolution (`resolve_google_news_url`) and wired `readability-lxml` fallback (`_extract_with_readability`) into `extract_content`; verified 5/5 articles extracted in a live Google News VN RSS batch (`query="technology"`).
+- **Config (`.env.example`)**: Changed default `TELEGRAM_ENABLED` from `true` to `false`.
+- **Verification**: `ruff check src/ tests/` passed, `mypy --python-version 3.12 src/` passed (62 files), `pytest tests/ --cov=src --cov-report=term-missing -q` passed (336 passed, 6 skipped, 87% coverage), and `go vet ./... && go build ./cmd/newsctl` passed.

@@ -1,10 +1,12 @@
-from unittest.mock import AsyncMock, patch
+import base64
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
 from src.models.article import Article
-from src.services.scrawler import ScrawlerService
+from src.services.scrawler import ScrawlerService, resolve_google_news_url
 from src.utils.errors import ScrawlerError
 
 
@@ -121,3 +123,83 @@ async def test_execute_enforces_total_limit_across_categories():
         result = await service.execute(limit=2, categories=["one", "two", "three", "four"])
 
     assert result == articles[:2]
+
+
+@pytest.mark.asyncio
+async def test_resolve_google_news_url_passthrough():
+    url = "https://vnexpress.net/tin-tuc-123.html"
+    assert await resolve_google_news_url(url) == url
+
+
+@pytest.mark.asyncio
+async def test_resolve_google_news_url_legacy_base64():
+    target = "https://tuoitre.vn/bai-viet-moi-123.htm"
+    payload = b"\x08\x13\x22" + bytes([len(target)]) + target.encode()
+    token = base64.urlsafe_b64encode(payload).decode().rstrip("=")
+    gnews_url = f"https://news.google.com/rss/articles/{token}?oc=5"
+    assert await resolve_google_news_url(gnews_url) == target
+
+
+@pytest.mark.asyncio
+async def test_resolve_google_news_url_batchexecute():
+    gnews_url = "https://news.google.com/rss/articles/CBMiAU_yqLtesttoken?oc=5"
+    get_resp = MagicMock()
+    get_resp.url = gnews_url
+    get_resp.text = '<c-wiz data-n-a-id="art123" data-n-a-ts="1700000000" data-n-a-sg="sig123"></c-wiz>'
+    get_resp.raise_for_status = MagicMock()
+
+    inner = json.dumps(["garturlres", "https://vietnamnet.vn/article-1.html"])
+    batch_resp = MagicMock()
+    batch_resp.text = ")]}'\n\n" + json.dumps([["wrb.fr", "Fbv4je", inner]])
+    batch_resp.raise_for_status = MagicMock()
+
+    with patch("httpx.AsyncClient") as mock:
+        client = AsyncMock()
+        mock.return_value.__aenter__.return_value = client
+        client.get.return_value = get_resp
+        client.post.return_value = batch_resp
+        resolved = await resolve_google_news_url(gnews_url)
+        assert resolved == "https://vietnamnet.vn/article-1.html"
+
+
+@pytest.mark.asyncio
+async def test_resolve_google_news_url_error_returns_original():
+    gnews_url = "https://news.google.com/rss/articles/CBMiAU_yqLtesttoken?oc=5"
+    with patch("httpx.AsyncClient") as mock:
+        client = AsyncMock()
+        mock.return_value.__aenter__.return_value = client
+        client.get.side_effect = httpx.ConnectError("timeout")
+        assert await resolve_google_news_url(gnews_url) == gnews_url
+
+
+@pytest.mark.asyncio
+async def test_extract_content_resolves_google_news_url_and_uses_readability_fallback():
+    service = ScrawlerService()
+    gnews_url = "https://news.google.com/rss/articles/CBMiTestToken?oc=5"
+    resolved_url = "https://vnexpress.net/tin-cong-nghe-viet-nam-4800000.html"
+    html = (
+        "<html><head><title>Tin công nghệ</title></head><body>"
+        "<article><h1>Công nghệ Việt Nam</h1>"
+        "<p>Đây là nội dung bài viết tiếng Việt đủ dài để readability trích xuất thành công.</p>"
+        "</article></body></html>"
+    )
+    with patch("src.services.scrawler.resolve_google_news_url", AsyncMock(return_value=resolved_url)) as mock_resolve:
+        with patch("trafilatura.fetch_url", return_value=html) as mock_fetch:
+            with patch("trafilatura.extract", return_value=None):
+                result = await service.extract_content(gnews_url)
+
+    mock_resolve.assert_awaited_once_with(gnews_url)
+    mock_fetch.assert_called_once_with(resolved_url)
+    assert result is not None
+    assert "nội dung bài viết tiếng Việt" in result
+
+
+@pytest.mark.asyncio
+async def test_extract_content_readability_handles_invalid_html():
+    service = ScrawlerService()
+    with patch("src.services.scrawler.resolve_google_news_url", AsyncMock(return_value="https://example.com")):
+        with patch("trafilatura.fetch_url", return_value="<html><body></body></html>"):
+            with patch("trafilatura.extract", return_value=None):
+                with patch("src.services.scrawler.Document", side_effect=ValueError("bad html")):
+                    result = await service.extract_content("https://example.com")
+    assert result is None

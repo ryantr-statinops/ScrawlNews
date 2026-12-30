@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useForm, zodResolver } from "@mantine/form";
+import { useForm } from "@mantine/form";
 import { Alert, NumberInput, Textarea, TextInput, Switch, Button, Stack, Card, Table, Title, Group, Badge, Text } from "@mantine/core";
 import { z } from "zod";
 import { ApiError } from "../lib/api";
@@ -21,10 +21,10 @@ const timezone = z.string().min(1).refine((value) => {
 }, "Enter a valid IANA timezone");
 
 const schema = z.object({
-  fetch_limit: z.number().min(1).max(100),
+  fetch_limit: z.number().min(1).max(100, "Number must be less than or equal to 100"),
   summary_lang: z.string().min(2).max(5),
   telegram_enabled: z.boolean(),
-  retention_days: z.number().min(1).max(30),
+  retention_days: z.number().min(1).max(30, "Number must be less than or equal to 30"),
   schedule_times: scheduleTimes,
   schedule_timezone: timezone,
   news_country: z.string().min(2),
@@ -62,7 +62,15 @@ export function ConfigPage() {
       llm_price_snapshot_json: data?.llm_price_snapshot_json ?? "{}",
       llm_monthly_budget_usd: data?.llm_monthly_budget_usd ?? 0,
     },
-    validate: zodResolver(schema),
+    validate: (values) => {
+      const parsed = schema.safeParse(values);
+      if (parsed.success) return {};
+      const results: Record<string, string> = {};
+      for (const issue of parsed.error.issues) {
+        results[issue.path.join(".")] = issue.message;
+      }
+      return results;
+    },
   });
   useEffect(() => {
     if (data && !form.isDirty()) form.setValues({
