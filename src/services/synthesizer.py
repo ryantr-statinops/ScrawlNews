@@ -1,13 +1,17 @@
+import json
 import logging
+import re
 import uuid
 from datetime import datetime
 from time import perf_counter
 
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
+from pydantic import BaseModel, Field, ValidationError
 
 from src.config import settings
 from src.models.article import Article
 from src.models.summary import Summary
+from src.repositories.feedback_repo import FeedbackRepository
 from src.repositories.telemetry_repo import TelemetryRepository
 from src.services.base import BaseService
 from src.utils.circuit_breaker import CircuitBreaker
@@ -16,11 +20,25 @@ from src.utils.errors import ConfigError, SynthesizerError
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """You are a news summarizer. Given a list of news articles,
-create a concise daily briefing in Vietnamese with:
-1. Top 3-5 most important stories
-2. 1-2 sentences per story
-3. Keep it scannable
+output a strict JSON object with a "summaries" array. Each item must contain:
+- article_id: string matching the input article id
+- headline: concise Vietnamese headline
+- key_points: array of 2-3 concise bullet points in Vietnamese
+- impact: 1 sentence explaining why this matters
+- source: source name or domain
+- entities: array of key companies, people, or products mentioned
 """
+
+_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+
+
+class StructuredSummaryItem(BaseModel):
+    article_id: str | None = None
+    headline: str = Field(min_length=1)
+    key_points: list[str] = Field(min_length=1)
+    impact: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    entities: list[str] = Field(default_factory=list)
 
 _llm_breaker = CircuitBreaker("llm", failure_threshold=5, cooldown_seconds=60)
 
@@ -51,9 +69,32 @@ class SynthesizerService(BaseService):
 
     def build_prompt(self, articles: list[Article]) -> str:
         articles_text = "\n".join(
-            [f"- {a.title} ({a.url}): {a.content[:500] if a.content else ''}" for a in articles]
+            [
+                f"- [id={a.id}] {a.title} (source={a.source or 'Unknown'}, url={a.url}): "
+                f"{a.content[:500] if a.content else ''}"
+                for a in articles
+            ]
         )
-        return f"{SYSTEM_PROMPT}\n\nSummarize these articles:\n{articles_text}\n\nRequirements: Vietnamese, 150-250 words, include source."
+        feedback_hint = self._feedback_hint()
+        return (
+            f"{SYSTEM_PROMPT}\n\n"
+            f"Summarize these articles:\n{articles_text}\n\n"
+            f"{feedback_hint}"
+            "Requirements: Return ONLY valid JSON with fields "
+            "(article_id, headline, key_points, impact, source, entities) in Vietnamese."
+        )
+
+    def _feedback_hint(self) -> str:
+        try:
+            signals = FeedbackRepository(settings.database_url).get_learning_signals(limit=5)
+        except Exception:
+            return ""
+        parts: list[str] = []
+        if signals.get("liked"):
+            parts.append(f"Preferred topics/style: {', '.join(signals['liked'][:3])}.")
+        if signals.get("disliked"):
+            parts.append(f"Avoid style of: {', '.join(signals['disliked'][:3])}.")
+        return ("\n".join(parts) + "\n") if parts else ""
 
     async def call_llm(
         self, prompt: str, operation: str = "article_summary", run_id: str | None = None
@@ -126,16 +167,86 @@ class SynthesizerService(BaseService):
             logger.warning("Unable to record LLM telemetry", exc_info=True)
 
     def parse_response(self, response: str, articles: list[Article]) -> list[Summary]:
-        # Stage 2 stub: one summary per article from response chunks
+        if not response or not response.strip():
+            return self._fallback(articles)
+        raw = response.strip()
+        cleaned = _FENCE_RE.sub("", raw).strip()
+        looks_like_json = raw.startswith(("{", "[", "```"))
+        if looks_like_json:
+            try:
+                payload = json.loads(cleaned)
+                items = self._validate_structured_payload(payload)
+            except (ValueError, ValidationError):
+                logger.warning("Invalid structured JSON summary response; using fallback")
+                return self._fallback(articles)
+            return self._map_items_to_summaries(items, articles)
+
+        # Plain-text response fallback when provider ignores JSON format instructions
+        return [
+            Summary(
+                id=str(uuid.uuid4()),
+                article_id=a.id,
+                summary_text=raw[:500],
+                model_used=settings.llm_model,
+                created_at=datetime.utcnow(),
+                headline=a.title,
+                key_points=[raw[:500]],
+                impact=None,
+                source=a.source or "Unknown",
+                entities=list(getattr(a, "entities", []) or []),
+            )
+            for a in articles
+        ]
+
+    @staticmethod
+    def _validate_structured_payload(payload: object) -> list[StructuredSummaryItem]:
+        if isinstance(payload, dict):
+            raw_items = payload.get("summaries") if "summaries" in payload else [payload]
+        elif isinstance(payload, list):
+            raw_items = payload
+        else:
+            raise ValueError("Unsupported JSON root type")
+        if not isinstance(raw_items, list) or not raw_items:
+            raise ValueError("No summary items in JSON payload")
+        items: list[StructuredSummaryItem] = []
+        for entry in raw_items:
+            if not isinstance(entry, dict):
+                raise ValueError("Summary item must be a JSON object")
+            normalized = dict(entry)
+            if isinstance(normalized.get("key_points"), list):
+                normalized["key_points"] = [
+                    str(p).strip() for p in normalized["key_points"] if str(p).strip()
+                ]
+            if isinstance(normalized.get("entities"), list):
+                normalized["entities"] = [
+                    str(e).strip() for e in normalized["entities"] if str(e).strip()
+                ]
+            items.append(StructuredSummaryItem.model_validate(normalized))
+        return items
+
+    def _map_items_to_summaries(
+        self, items: list[StructuredSummaryItem], articles: list[Article]
+    ) -> list[Summary]:
+        by_id = {item.article_id: item for item in items if item.article_id}
         summaries: list[Summary] = []
-        for a in articles:
+        for idx, article in enumerate(articles):
+            item = by_id.get(article.id)
+            if item is None:
+                item = items[idx] if idx < len(items) else items[0]
+            bullets = "\n".join(f"- {point}" for point in item.key_points)
+            summary_text = f"{item.headline}\n{bullets}\nImpact: {item.impact}\nSource: {item.source}"
             summaries.append(
                 Summary(
                     id=str(uuid.uuid4()),
-                    article_id=a.id,
-                    summary_text=response[:500] if response else a.title,
+                    article_id=article.id,
+                    summary_text=summary_text,
                     model_used=settings.llm_model,
                     created_at=datetime.utcnow(),
+                    headline=item.headline,
+                    key_points=item.key_points,
+                    impact=item.impact,
+                    source=item.source,
+                    entities=item.entities,
                 )
             )
         return summaries
@@ -148,6 +259,11 @@ class SynthesizerService(BaseService):
                 summary_text=a.title,
                 model_used="fallback",
                 created_at=datetime.utcnow(),
+                headline=a.title,
+                key_points=[a.title],
+                impact="Unavailable (fallback summary)",
+                source=a.source or "Unknown",
+                entities=list(getattr(a, "entities", []) or []),
             )
             for a in articles
         ]
