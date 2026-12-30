@@ -120,6 +120,8 @@ export interface Source {
   url: string;
   category: string | null;
   enabled: number;
+  source_type?: string;
+  circuit_state?: string;
 }
 
 export interface SourceListResponse {
