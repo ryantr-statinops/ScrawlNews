@@ -5,6 +5,7 @@ from fastapi import APIRouter, Query
 
 from src.config import settings
 from src.repositories.article_repo import ArticleRepository
+from src.repositories.feedback_repo import FeedbackRepository
 
 router = APIRouter()
 
@@ -49,7 +50,13 @@ def list_articles(
         params.extend([limit, offset])
         rows = conn.execute(sql, params).fetchall()
         total = conn.execute(count_sql.replace("SELECT *", "SELECT COUNT(*)"), count_params).fetchone()[0]
-        return {"count": total, "articles": [dict(r) for r in rows]}
+        articles = [ArticleRepository._row_to_dict(r) for r in rows]
+        feedback_by_article = FeedbackRepository(settings.database_url).get_by_articles(
+            [a["id"] for a in articles]
+        )
+        for article in articles:
+            article["feedback"] = feedback_by_article.get(article["id"])
+        return {"count": total, "articles": articles}
 
 
 def _utc_iso(value: datetime) -> str:

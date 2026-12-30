@@ -23,7 +23,7 @@ def list_summaries(article_id: str | None = None, limit: int = Query(20, le=100)
         params.append(limit)
         rows = conn.execute(sql, params).fetchall()
         total = conn.execute("SELECT COUNT(*) FROM summaries").fetchone()[0]
-        return {"count": total, "summaries": [dict(r) for r in rows]}
+        return {"count": total, "summaries": [SummaryRepository._row_to_dict(r) for r in rows]}
 
 
 @router.get("/api/summaries/{summary_id}")
@@ -34,4 +34,4 @@ def get_summary(summary_id: str):
         row = conn.execute("SELECT * FROM summaries WHERE id=?", (summary_id,)).fetchone()
         if not row:
             raise NotFoundError("Summary not found")
-        return dict(row)
+        return SummaryRepository._row_to_dict(row)

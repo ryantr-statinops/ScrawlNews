@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 
@@ -14,3 +14,6 @@ class Article:
     fetched_at: datetime | None = None
     published_at: datetime | None = None
     summarized: int = 0
+    cluster_id: str | None = None
+    duplicate_of: str | None = None
+    entities: list[str] = field(default_factory=list)

@@ -1,7 +1,8 @@
+import json
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 MIGRATIONS = {
     1: """
@@ -153,6 +154,8 @@ def run_migrations(db_path: str):
                 _migrate_v3_add_category(conn)
             elif version == 5:
                 _migrate_v5_add_published_at(conn)
+            elif version == 10:
+                _migrate_v10_news_intelligence(conn)
             elif version in MIGRATIONS:
                 conn.executescript(MIGRATIONS[version])
             else:
@@ -179,3 +182,67 @@ def _migrate_v5_add_published_at(conn):
     if "published_at" not in cols:
         conn.execute("ALTER TABLE articles ADD COLUMN published_at DATETIME")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_articles_published_at ON articles(published_at DESC)")
+
+
+def _migrate_v10_news_intelligence(conn: sqlite3.Connection) -> None:
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "summaries" in tables:
+        summary_cols = {r[1] for r in conn.execute("PRAGMA table_info(summaries)")}
+        for col, col_type in [
+            ("headline", "TEXT"),
+            ("key_points_json", "TEXT"),
+            ("impact", "TEXT"),
+            ("source", "TEXT"),
+            ("entities_json", "TEXT"),
+        ]:
+            if col not in summary_cols:
+                conn.execute(f"ALTER TABLE summaries ADD COLUMN {col} {col_type}")
+    if "articles" in tables:
+        article_cols = {r[1] for r in conn.execute("PRAGMA table_info(articles)")}
+        for col, col_type in [
+            ("cluster_id", "TEXT"),
+            ("duplicate_of", "TEXT"),
+            ("entities_json", "TEXT"),
+        ]:
+            if col not in article_cols:
+                conn.execute(f"ALTER TABLE articles ADD COLUMN {col} {col_type}")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_articles_cluster_id ON articles(cluster_id)")
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS article_feedback (
+            id TEXT PRIMARY KEY,
+            article_id TEXT UNIQUE NOT NULL,
+            rating INTEGER NOT NULL,
+            reason TEXT,
+            opt_out INTEGER NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_article_feedback_article ON article_feedback(article_id);
+        CREATE TABLE IF NOT EXISTS feedback_audit_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            feedback_id TEXT NOT NULL,
+            article_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            rating INTEGER NOT NULL,
+            opt_out INTEGER NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_feedback_audit_article
+            ON feedback_audit_events(article_id, created_at DESC);
+        """
+    )
+
+
+def decode_json_list(raw: str | None) -> list[str]:
+    """Decode a JSON-encoded string list column safely for backward compatibility."""
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(item) for item in parsed if item is not None]

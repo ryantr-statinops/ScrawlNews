@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Group, Pagination, Text, Drawer, Anchor, Stack } from "@mantine/core";
+import { Anchor, Badge, Button, Card, Checkbox, Drawer, Group, List, Pagination, Stack, Text } from "@mantine/core";
 import { useFeedQuery } from "../features/feed/hooks";
-import { fetchConfig, fetchDigestArticles, fetchDigests, fetchRuns, fetchSources, fetchSummaries, triggerRun } from "../lib/api";
+import { fetchConfig, fetchDigestArticles, fetchDigests, fetchRuns, fetchSources, fetchSummaries, submitArticleFeedback, triggerRun } from "../lib/api";
 import { FeedTable } from "../features/feed/FeedTable";
 import { FeedHeader } from "../features/feed/FeedHeader";
 import { FeedFilters } from "../features/feed/FeedFilters";
@@ -48,6 +48,14 @@ export function FeedPage() {
       queryClient.invalidateQueries({ queryKey: ["runs"] });
       queryClient.invalidateQueries({ queryKey: ["articles"] });
       queryClient.invalidateQueries({ queryKey: ["digests"] });
+    },
+  });
+  const feedbackMutation = useMutation({
+    mutationFn: ({ articleId, rating, optOut }: { articleId: string; rating: -1 | 0 | 1; optOut: boolean }) =>
+      submitArticleFeedback(articleId, { rating, opt_out: optOut }),
+    onSuccess: (res) => {
+      setSelectedArticle((prev) => (prev && prev.id === res.feedback.article_id ? { ...prev, feedback: res.feedback } : prev));
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
     },
   });
   const latestRun = runsQuery.data?.runs?.[0];
@@ -109,7 +117,76 @@ export function FeedPage() {
             {articleSummariesQuery.isLoading ? <Text size="sm" c="dimmed">Loading summary...</Text> : null}
             {articleSummariesQuery.error ? <Text size="sm" c="red">Unable to load summary.</Text> : null}
             {!articleSummariesQuery.isLoading && !articleSummariesQuery.error && !articleSummariesQuery.data?.summaries?.length ? <Text size="sm" c="dimmed">No summary available.</Text> : null}
-            {articleSummariesQuery.data?.summaries?.[0] ? <MarkdownContent content={articleSummariesQuery.data.summaries[0].summary_text} /> : null}
+            {(() => {
+              const summary = articleSummariesQuery.data?.summaries?.[0];
+              if (!summary) return null;
+              const entities = summary.entities?.length ? summary.entities : (selectedArticle.entities ?? []);
+              const hasStructured = Boolean(summary.headline || summary.key_points?.length || summary.impact);
+              return (
+                <Card withBorder padding="sm" my="xs">
+                  <Stack gap="xs">
+                    {hasStructured ? (
+                      <>
+                        {summary.headline ? <Text fw={700}>{summary.headline}</Text> : null}
+                        {summary.key_points && summary.key_points.length > 0 ? (
+                          <List size="sm" spacing={4}>
+                            {summary.key_points.map((point, idx) => <List.Item key={idx}>{point}</List.Item>)}
+                          </List>
+                        ) : null}
+                        {summary.impact ? <Text size="sm"><Text span fw={600}>Impact: </Text>{summary.impact}</Text> : null}
+                        {summary.source ? <Text size="xs" c="dimmed">Source: {summary.source}</Text> : null}
+                      </>
+                    ) : (
+                      <MarkdownContent content={summary.summary_text} />
+                    )}
+                    {entities.length > 0 ? (
+                      <Group gap={6}>
+                        {entities.map((entity) => <Badge key={entity} size="xs" variant="light" color="teal">{entity}</Badge>)}
+                      </Group>
+                    ) : null}
+                  </Stack>
+                </Card>
+              );
+            })()}
+            <Group gap="xs" my="sm" align="center">
+              <Button
+                size="xs"
+                variant={selectedArticle.feedback?.rating === 1 ? "filled" : "light"}
+                aria-label="Thumbs up"
+                loading={feedbackMutation.isPending}
+                onClick={() => feedbackMutation.mutate({
+                  articleId: selectedArticle.id,
+                  rating: 1,
+                  optOut: selectedArticle.feedback?.opt_out ?? false,
+                })}
+              >
+                👍 Helpful
+              </Button>
+              <Button
+                size="xs"
+                variant={selectedArticle.feedback?.rating === -1 ? "filled" : "light"}
+                color="red"
+                aria-label="Thumbs down"
+                loading={feedbackMutation.isPending}
+                onClick={() => feedbackMutation.mutate({
+                  articleId: selectedArticle.id,
+                  rating: -1,
+                  optOut: selectedArticle.feedback?.opt_out ?? false,
+                })}
+              >
+                👎 Not helpful
+              </Button>
+              <Checkbox
+                size="xs"
+                label="Opt out of learning"
+                checked={Boolean(selectedArticle.feedback?.opt_out)}
+                onChange={(event) => feedbackMutation.mutate({
+                  articleId: selectedArticle.id,
+                  rating: selectedArticle.feedback?.rating ?? 0,
+                  optOut: event.currentTarget.checked,
+                })}
+              />
+            </Group>
             <MarkdownContent content={selectedArticle.content || "No extracted content available."} />
             <Anchor href={selectedArticle.url} target="_blank" rel="noreferrer">Open original article</Anchor>
           </>

@@ -15,6 +15,11 @@ from src.repositories.run_repo import PipelineRunRepository
 from src.repositories.summary_repo import SummaryRepository
 from src.repositories.telemetry_repo import TelemetryRepository
 from src.services.digest_service import DigestService
+from src.services.intelligence import (
+    deduplicate_similar_stories,
+    populate_article_entities,
+    select_primary_articles,
+)
 from src.services.messenger import MessengerService
 from src.services.scrawler import ScrawlerService
 from src.services.synthesizer import SynthesizerService
@@ -120,6 +125,8 @@ def pipeline_run(
             articles_fetched = len(articles)
             stage = "save articles"
             with track_stage(telemetry, run_id, stage) as event:
+                deduplicate_similar_stories(articles)
+                populate_article_entities(articles)
                 new_articles = [a for a in articles if article_repo.save(a)]
                 event["item_count"] = len(new_articles)
             _record_source_events(telemetry, scrawler, run_id, new_articles)
@@ -136,15 +143,22 @@ def pipeline_run(
 
         if "summary_ids" not in checkpoint:
             stage = "synthesize"
+            primary_articles = select_primary_articles(new_articles)
             with track_stage(telemetry, run_id, stage) as event:
                 summaries = (
-                    asyncio.run(_synthesize_articles(new_articles, run_id)) if new_articles else []
+                    asyncio.run(_synthesize_articles(primary_articles, run_id))
+                    if primary_articles
+                    else []
                 )
                 event["item_count"] = len(summaries)
             stage = "save summaries"
             with track_stage(telemetry, run_id, stage) as event:
                 for summary in summaries:
                     summary_repo.save(summary)
+                    if summary.entities:
+                        article_repo.update_intelligence(
+                            summary.article_id, entities=summary.entities
+                        )
                     article_repo.mark_summarized(summary.article_id)
                     summaries_generated += 1
                 event["item_count"] = len(summaries)

@@ -28,8 +28,8 @@ Release 1.1 integration evidence: [report](../COMPLETED/reports/2026-10-04-relea
 
 ## Release 1.3 — News Intelligence
 
-- [ ] **Better Summarization** — structured JSON output, dedupe similar stories, entity extraction (ideas.md #7).
-- [ ] **Analytics & Feedback** — 👍/👎 learning có audit và opt-out (ideas.md #12).
+- [x] **Better Summarization** — structured JSON output (`headline`, `key_points`, `impact`, `source`, `entities`), cross-source story deduplication (`deduplicate_similar_stories`), entity extraction (`extract_entities`) (ideas.md #7).
+- [x] **Analytics & Feedback** — 👍/👎 learning (`article_feedback`, `feedback_audit_events`) có audit và `opt_out` rõ ràng (ideas.md #12).
 
 ## Low / Nice-to-have
 
