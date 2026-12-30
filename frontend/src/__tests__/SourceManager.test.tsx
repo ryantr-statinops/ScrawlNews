@@ -142,4 +142,25 @@ describe("source manager", () => {
     renderWithProviders(<SourceManager />);
     expect(await screen.findByText("Source catalog offline")).toBeInTheDocument();
   });
+
+  it("renders source type badges, circuit state, and test feedback", async () => {
+    const typedSources = [
+      { id: "hn", name: "HN Frontpage", url: "hacker-news://frontpage", category: "technology", enabled: 1, source_type: "hacker_news", circuit_state: "closed" },
+      { id: "rd", name: "Reddit Tech", url: "reddit://r/technology", category: "technology", enabled: 1, source_type: "reddit", circuit_state: "open" },
+    ];
+    stubApi((url, init) => {
+      if (url === "/api/sources/hn/test" && init?.method === "POST") {
+        return response({ source_id: "hn", status: "ok", message: "Valid feed", source_type: "hacker_news" });
+      }
+      if (url === "/api/sources") return response({ sources: typedSources });
+      return undefined;
+    });
+    renderWithProviders(<SourceManager />);
+    expect(await screen.findByText("Hacker News")).toBeInTheDocument();
+    expect(screen.getByText("Reddit")).toBeInTheDocument();
+    expect(screen.getByText("open")).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Test" })[0]);
+    expect(await screen.findByText("Valid feed")).toBeInTheDocument();
+  });
 });
