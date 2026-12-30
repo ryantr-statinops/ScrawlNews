@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Table } from "@mantine/core";
+import { Badge, Group, Table } from "@mantine/core";
 import { PageHeader } from "../components/ui/PageHeader";
 import { LoadingState } from "../components/ui/LoadingState";
 import { ErrorState } from "../components/ui/ErrorState";
@@ -34,7 +34,16 @@ export function SummariesPage() {
             {summaries.map((s) => (
               <Table.Tr key={s.id}>
                 <Table.Td>{s.article_id.slice(0, 8)}</Table.Td>
-                <Table.Td>{s.summary_text.slice(0, 120)}</Table.Td>
+                <Table.Td>
+                  <div>{s.headline || s.summary_text.slice(0, 120)}</div>
+                  {s.entities && s.entities.length > 0 ? (
+                    <Group gap={4} mt={4}>
+                      {s.entities.slice(0, 3).map((entity) => (
+                        <Badge key={entity} size="xs" variant="light">{entity}</Badge>
+                      ))}
+                    </Group>
+                  ) : null}
+                </Table.Td>
                 <Table.Td>{s.model_used}</Table.Td>
               </Table.Tr>
             ))}

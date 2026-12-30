@@ -1,4 +1,5 @@
 import type {
+  ArticleFeedback,
   ArticleListResponse,
   ConfigHistoryResponse,
   ConfigResponse,
@@ -113,4 +114,18 @@ export function createSource(payload: Record<string, unknown>): Promise<Source> 
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+export function submitArticleFeedback(
+  articleId: string,
+  payload: { rating: -1 | 0 | 1; reason?: string; opt_out?: boolean },
+): Promise<{ feedback: ArticleFeedback }> {
+  return requestJson<{ feedback: ArticleFeedback }>(
+    `/api/articles/${encodeURIComponent(articleId)}/feedback`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
 }

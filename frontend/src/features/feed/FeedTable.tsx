@@ -18,7 +18,15 @@ export function FeedTable({ articles, onSelect }: { articles: Article[]; onSelec
                 <Text span fw={600}>{a.source ?? "Unknown source"}</Text>
                 <Text span>·</Text>
                 <Text span>{a.category ?? "Uncategorized"}</Text>
+                {a.cluster_id ? <Badge size="xs" variant="outline" color={a.duplicate_of ? "gray" : "blue"}>{a.duplicate_of ? "Similar story" : "Lead story"}</Badge> : null}
               </Group>
+              {a.entities && a.entities.length > 0 ? (
+                <Group gap={6}>
+                  {a.entities.slice(0, 4).map((entity) => (
+                    <Badge key={entity} size="xs" variant="dot" color="teal">{entity}</Badge>
+                  ))}
+                </Group>
+              ) : null}
               <Text size="xs" c="dimmed">Published {a.published_at ? new Date(a.published_at).toLocaleString() : "not available"}</Text>
             </Stack>
           </Card>

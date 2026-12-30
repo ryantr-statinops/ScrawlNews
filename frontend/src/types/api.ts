@@ -1,3 +1,13 @@
+export interface ArticleFeedback {
+  id: string;
+  article_id: string;
+  rating: -1 | 0 | 1;
+  reason?: string | null;
+  opt_out: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 export interface Article {
   id: string;
   title: string;
@@ -8,6 +18,10 @@ export interface Article {
   fetched_at: string | null;
   published_at?: string | null;
   summarized: number;
+  cluster_id?: string | null;
+  duplicate_of?: string | null;
+  entities?: string[];
+  feedback?: ArticleFeedback | null;
 }
 
 export interface Digest {
@@ -28,6 +42,11 @@ export interface Summary {
   summary_text: string;
   model_used: string;
   created_at: string | null;
+  headline?: string | null;
+  key_points?: string[];
+  impact?: string | null;
+  source?: string | null;
+  entities?: string[];
 }
 
 export interface PipelineRun {
