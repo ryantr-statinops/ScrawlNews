@@ -3,6 +3,7 @@ import { OpsShell } from "./components/layout/OpsShell";
 import { RunsPage } from "./routes/runs";
 import { HealthPage } from "./routes/health";
 import { SourcesPage } from "./routes/sources";
+import { TelemetryPage } from "./routes/telemetry";
 
 function Placeholder({ title }: { title: string }) { return <div><h1>{title}</h1><p>Operations workspace is being migrated.</p></div>; }
 const rootRoute = createRootRoute({ component: () => <OpsShell><Outlet /></OpsShell> });
@@ -12,7 +13,7 @@ const routeTree = rootRoute.addChildren([
   route("/runs", RunsPage),
   route("/sources", SourcesPage),
   route("/health", HealthPage),
-  route("/telemetry", () => <Placeholder title="Telemetry" />),
+  route("/telemetry", TelemetryPage),
   route("/failures", () => <Placeholder title="Failures" />),
   route("/orchestrator", () => <Placeholder title="Orchestrator" />),
 ]);
