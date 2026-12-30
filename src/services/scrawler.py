@@ -240,7 +240,7 @@ class ScrawlerService(BaseService):
             )
             raise ScrawlerError(f"Source circuit breaker is open for {source_id}", retryable=False)
         try:
-            if adapter.source_type in {"google_news", "rss"}:
+            if adapter.source_type in {"google_news", "rss", "custom_rss"}:
                 articles = await self.fetch_rss(
                     limit,
                     query=source.get("category") or source["name"],

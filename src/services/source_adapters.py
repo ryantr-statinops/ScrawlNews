@@ -11,6 +11,7 @@ import feedparser
 import httpx
 
 from src.config import settings
+from src.config_validation import validate_custom_rss_url
 from src.models.article import Article
 from src.utils.errors import ScrawlerError
 
@@ -408,10 +409,53 @@ class RedditAdapter(RssFeedAdapter):
         return dedup_articles(articles, limit=limit)
 
 
+class CustomRssAdapter(RssFeedAdapter):
+    """Adapter for user-configured custom HTTP/HTTPS RSS and Atom feeds."""
+
+    source_type = "custom_rss"
+    default_timeout = 25.0
+
+    @classmethod
+    def matches(cls, source: dict[str, Any]) -> bool:
+        if source.get("source_type") == "custom_rss":
+            return True
+        url = str(source.get("url") or "").strip()
+        return url.startswith(("http://", "https://"))
+
+    def build_url(self, source: dict[str, Any]) -> str:
+        raw_url = str(source.get("url") or "").strip()
+        try:
+            return validate_custom_rss_url(raw_url)
+        except ValueError as exc:
+            raise ScrawlerError("Invalid custom RSS URL") from exc
+
+    async def fetch(
+        self,
+        source: dict[str, Any],
+        limit: int,
+        *,
+        timeout: float | None = None,
+        extract_content: ContentExtractor | None = None,
+    ) -> list[Article]:
+        feed_url = self.build_url(source)
+        normalized = {
+            **source,
+            "url": feed_url,
+            "name": source.get("name") or urlsplit(feed_url).hostname or "Custom RSS",
+        }
+        return await super().fetch(
+            normalized,
+            limit,
+            timeout=timeout or self.default_timeout,
+            extract_content=extract_content,
+        )
+
+
 ADAPTER_REGISTRY: list[type[SourceAdapter]] = [
     GoogleNewsAdapter,
     HackerNewsAdapter,
     RedditAdapter,
+    CustomRssAdapter,
     RssFeedAdapter,
 ]
 

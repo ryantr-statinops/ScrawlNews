@@ -47,7 +47,7 @@ async def test_per_source_breaker_opens_independently_and_records_telemetry():
     assert events_by_id["src-bad"]["error"] == "CircuitOpen"
     assert events_by_id["src-bad"]["circuit_state"] == "open"
     assert events_by_id["src-ok"]["status"] == "success"
-    assert events_by_id["src-ok"]["source_type"] == "rss"
+    assert events_by_id["src-ok"]["source_type"] == "custom_rss"
     assert events_by_id["src-ok"]["circuit_state"] == "closed"
 
     states = get_source_breaker_states()
