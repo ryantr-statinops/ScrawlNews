@@ -44,14 +44,17 @@ def isolated_backend(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "_config_repo", ConfigRepository(settings.database_url))
 
     from src.services.messenger import _telegram_breaker
+    from src.services.scrawler import reset_source_breakers
     from src.services.synthesizer import _llm_breaker
 
     _llm_breaker.reset()
     _telegram_breaker.reset()
+    reset_source_breakers()
     with patch("redis.from_url"):
         yield
     _llm_breaker.reset()
     _telegram_breaker.reset()
+    reset_source_breakers()
 
 
 def load_fixture(name: str):

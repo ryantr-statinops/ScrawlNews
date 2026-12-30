@@ -1,15 +1,11 @@
 import asyncio
 import base64
-import calendar
-import hashlib
 import json
 import logging
 import re
-from datetime import UTC, datetime
 from time import perf_counter
 from urllib.parse import quote, urlparse
 
-import feedparser
 import httpx
 import trafilatura
 from lxml import etree
@@ -20,19 +16,46 @@ from urllib3.exceptions import HTTPError
 from src.config import settings
 from src.models.article import Article
 from src.services.base import BaseService
+from src.services.source_adapters import (
+    DEFAULT_SOURCE_TIMEOUT,
+    GoogleNewsAdapter,
+    RssFeedAdapter,
+    dedup_articles,
+    resolve_source_adapter,
+)
+from src.utils.circuit_breaker import CircuitBreaker
 from src.utils.errors import ScrawlerError
 
 logger = logging.getLogger(__name__)
 
+_source_breakers: dict[str, CircuitBreaker] = {}
 
-def _entry_datetime(entry) -> datetime | None:
-    parsed = entry.get("published_parsed") or entry.get("updated_parsed")
-    if not parsed:
-        return None
-    try:
-        return datetime.fromtimestamp(calendar.timegm(parsed), tz=UTC)
-    except (TypeError, ValueError):
-        return None
+
+def get_source_breaker(
+    source_id: str,
+    failure_threshold: int = 3,
+    cooldown_seconds: float = 120.0,
+) -> CircuitBreaker:
+    """Return the per-source circuit breaker, creating one on first access."""
+    breaker = _source_breakers.get(source_id)
+    if breaker is None:
+        breaker = CircuitBreaker(
+            f"source:{source_id}",
+            failure_threshold=failure_threshold,
+            cooldown_seconds=cooldown_seconds,
+        )
+        _source_breakers[source_id] = breaker
+    return breaker
+
+
+def reset_source_breakers() -> None:
+    """Clear all per-source circuit breakers (primarily for test isolation)."""
+    _source_breakers.clear()
+
+
+def get_source_breaker_states() -> dict[str, dict]:
+    """Return a snapshot of all tracked per-source circuit breaker states."""
+    return {source_id: breaker.to_dict() for source_id, breaker in _source_breakers.items()}
 
 
 def _decode_legacy_google_news_url(token: str) -> str | None:
@@ -184,37 +207,65 @@ class ScrawlerService(BaseService):
             return_exceptions=True,
         )
         articles: list[Article] = []
-        seen_urls: set[str] = set()
         for source, result in zip(sources, results):
             if isinstance(result, BaseException):
                 logger.warning("Skipping unavailable source %s", source["id"], exc_info=result)
                 continue
-            for article in result:
-                if article.url not in seen_urls:
-                    seen_urls.add(article.url)
-                    articles.append(article)
-        if not articles and results and all(isinstance(result, Exception) for result in results):
+            articles.extend(result)
+        deduped = dedup_articles(articles, limit=limit)
+        if not deduped and results and all(isinstance(result, Exception) for result in results):
             raise ScrawlerError("All configured news sources failed")
-        return articles[:limit]
+        return deduped
 
     async def _fetch_with_event(self, source: dict, limit: int) -> list[Article]:
         started = perf_counter()
-        try:
-            articles = await self.fetch_rss(
-                limit,
-                query=source.get("category") or source["name"],
-                category=source.get("category"),
-                source_url=source.get("url"),
-                source_name=source["name"] if source.get("url") else None,
-            )
-        except ScrawlerError as exc:
+        source_id = source["id"]
+        adapter = resolve_source_adapter(source)
+        breaker = get_source_breaker(source_id)
+        if not breaker.allow_request():
             self.fetch_events.append(
                 {
-                    "source_id": source["id"],
+                    "source_id": source_id,
                     "source_name": source["name"],
+                    "source_type": adapter.source_type,
+                    "category": source.get("category"),
+                    "country": source.get("country") or settings.news_country,
+                    "status": "circuit_open",
+                    "circuit_state": breaker.state.value,
+                    "fetched_count": 0,
+                    "article_urls": [],
+                    "latency_ms": 0,
+                    "error": "CircuitOpen",
+                }
+            )
+            raise ScrawlerError(f"Source circuit breaker is open for {source_id}", retryable=False)
+        try:
+            if adapter.source_type in {"google_news", "rss", "custom_rss"}:
+                articles = await self.fetch_rss(
+                    limit,
+                    query=source.get("category") or source["name"],
+                    category=source.get("category"),
+                    source_url=source.get("url"),
+                    source_name=source["name"] if source.get("url") else None,
+                )
+            else:
+                articles = await adapter.fetch(
+                    source,
+                    limit,
+                    timeout=source.get("timeout", DEFAULT_SOURCE_TIMEOUT),
+                    extract_content=self.extract_content,
+                )
+        except ScrawlerError as exc:
+            breaker.record_failure()
+            self.fetch_events.append(
+                {
+                    "source_id": source_id,
+                    "source_name": source["name"],
+                    "source_type": adapter.source_type,
                     "category": source.get("category"),
                     "country": source.get("country") or settings.news_country,
                     "status": "failed",
+                    "circuit_state": breaker.state.value,
                     "fetched_count": 0,
                     "article_urls": [],
                     "latency_ms": round((perf_counter() - started) * 1000),
@@ -222,13 +273,16 @@ class ScrawlerService(BaseService):
                 }
             )
             raise
+        breaker.record_success()
         self.fetch_events.append(
             {
-                "source_id": source["id"],
+                "source_id": source_id,
                 "source_name": source["name"],
+                "source_type": adapter.source_type,
                 "category": source.get("category"),
                 "country": source.get("country") or settings.news_country,
                 "status": "success",
+                "circuit_state": breaker.state.value,
                 "fetched_count": len(articles),
                 "article_urls": [article.url for article in articles],
                 "latency_ms": round((perf_counter() - started) * 1000),
@@ -278,66 +332,18 @@ class ScrawlerService(BaseService):
         source_url: str | None = None,
         source_name: str | None = None,
     ) -> list[Article]:
-        q = query or category or "news"
-        rss_url = source_url or f"https://news.google.com/rss/search?q={q}&hl=vi&gl=VN&ceid=VN:vi"
-        if rss_url.startswith("google-news://"):
-            google_query = rss_url.removeprefix("google-news://") or q
-            country = settings.news_country.lower()
-            language = "vi" if country == "vn" else "en"
-            rss_url = f"https://news.google.com/rss/search?q={google_query}&hl={language}&gl={country}&ceid={country}:{language}"
-        try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await client.get(rss_url)
-                resp.raise_for_status()
-                text = resp.text
-        except httpx.HTTPStatusError as exc:
-            status = exc.response.status_code
-            raise ScrawlerError(
-                "RSS request rejected", retryable=status in (408, 429) or status >= 500
-            ) from exc
-        except httpx.RequestError as exc:
-            raise ScrawlerError(
-                "RSS transport failed",
-                retryable=isinstance(
-                    exc,
-                    (
-                        httpx.TimeoutException,
-                        httpx.NetworkError,
-                        httpx.RemoteProtocolError,
-                        httpx.ProxyError,
-                    ),
-                ),
-            ) from exc
-
-        feed = feedparser.parse(text)
-        if feed.bozo and not feed.entries:
-            raise ScrawlerError("Invalid RSS response")
-        articles: list[Article] = []
-        for entry in feed.entries[:limit]:
-            url = entry.get("link", "")
-            title = entry.get("title", "")
-            source = source_name or (
-                entry.get("source", {}).get("title")
-                if isinstance(entry.get("source"), dict)
-                else None
-            )
-            article_id = hashlib.sha256(url.encode()).hexdigest()[:16] if url else ""
-            published_at = _entry_datetime(entry)
-            content = await self.extract_content(url) if url else None
-            articles.append(
-                Article(
-                    id=article_id,
-                    url=url,
-                    title=title,
-                    source=source,
-                    category=category,
-                    content=content,
-                    fetched_at=datetime.utcnow(),
-                    published_at=published_at,
-                    summarized=0,
-                )
-            )
-        return articles
+        source_desc = {
+            "name": source_name or query or category or "news",
+            "url": source_url or "",
+            "category": category or query,
+        }
+        adapter = GoogleNewsAdapter() if (not source_url or GoogleNewsAdapter.matches(source_desc)) else RssFeedAdapter()
+        return await adapter.fetch(
+            source_desc,
+            limit,
+            timeout=DEFAULT_SOURCE_TIMEOUT,
+            extract_content=self.extract_content,
+        )
 
     async def extract_content(self, url: str) -> str | None:
         resolved_url = await resolve_google_news_url(url)

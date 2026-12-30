@@ -93,6 +93,37 @@ def validate_http_url(value: str) -> str:
     return _validate_url(value, {"http", "https"})
 
 
+def validate_custom_rss_url(value: str) -> str:
+    url = validate_http_url(value.strip())
+    parts = urlsplit(url)
+    if parts.username or parts.password:
+        raise ValueError("URL credentials are not allowed")
+    return url
+
+
+def validate_source_url(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("URL must be a string")
+    cleaned = value.strip()
+    if any(c.isspace() for c in cleaned):
+        raise ValueError("Invalid URL")
+    if cleaned.startswith("google-news://"):
+        if not cleaned.removeprefix("google-news://").strip("/"):
+            raise ValueError("Google News source requires a topic")
+        return cleaned
+    if cleaned.startswith("hacker-news://"):
+        feed = cleaned.removeprefix("hacker-news://").strip("/")
+        if feed and feed not in {"top", "news", "frontpage", "newest", "ask", "show", "jobs", "best"}:
+            raise ValueError("Unsupported Hacker News feed")
+        return cleaned
+    if cleaned.startswith("reddit://"):
+        sub = cleaned.removeprefix("reddit://").strip("/").removeprefix("r/").strip("/")
+        if not sub or "/" in sub:
+            raise ValueError("Reddit source requires a subreddit name")
+        return cleaned
+    return validate_custom_rss_url(cleaned)
+
+
 def validate_redis_url(value: str) -> str:
     return _validate_url(value, {"redis", "rediss"})
 

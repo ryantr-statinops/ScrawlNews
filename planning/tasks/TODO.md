@@ -23,8 +23,8 @@ Release 1.1 integration evidence: [report](../COMPLETED/reports/2026-10-04-relea
 
 ## Release 1.2 — Source Expansion
 
-- [ ] **Multi-source adapter contract** — canonical mapping, timeout, dedup và per-source telemetry.
-- [ ] **Hacker News RSS, Reddit, custom RSS** — implement sau Release 1.1 guardrails (ideas.md #4).
+- [x] **Multi-source adapter contract** — canonical mapping (`map_entry_to_article`), timeout, URL dedup (`dedup_articles`), per-source circuit-breaker (`get_source_breaker`) và per-source telemetry (`source_type`, `circuit_state`).
+- [x] **Hacker News RSS, Reddit, custom RSS** — `HackerNewsAdapter`, `RedditAdapter`, `CustomRssAdapter`, `/api/sources` validation/test và `/sources` UI (`SourceManager`).
 
 ## Release 1.3 — News Intelligence
 
