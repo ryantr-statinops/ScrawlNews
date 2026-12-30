@@ -106,12 +106,12 @@ async def fetch_feed_text(
         ) from exc
 
 
-def parse_rss_feed(text: str, limit: int) -> list[Any]:
+def parse_rss_feed(text: str, limit: int | None = None) -> list[Any]:
     """Parse RSS/Atom XML into feedparser entries, raising on malformed empty feeds."""
     feed = feedparser.parse(text)
     if feed.bozo and not feed.entries:
         raise ScrawlerError("Invalid RSS response")
-    return list(feed.entries[:limit])
+    return list(feed.entries[:limit]) if limit is not None else list(feed.entries)
 
 
 class SourceAdapter(ABC):
@@ -161,12 +161,17 @@ class RssFeedAdapter(SourceAdapter):
             return []
         feed_url = self.build_url(source)
         text = await fetch_feed_text(feed_url, timeout=timeout or self.default_timeout)
-        entries = parse_rss_feed(text, limit)
+        entries = parse_rss_feed(text)
         articles: list[Article] = []
+        seen_urls: set[str] = set()
         source_name = source.get("name") if source.get("url") else None
         category = source.get("category")
         for entry in entries:
-            url = entry.get("link", "")
+            url = canonicalize_url(entry.get("link", ""))
+            if url and url in seen_urls:
+                continue
+            if url:
+                seen_urls.add(url)
             title = entry.get("title", "")
             entry_source = source_name or (
                 entry.get("source", {}).get("title")
@@ -184,6 +189,8 @@ class RssFeedAdapter(SourceAdapter):
                     published_at=entry_datetime(entry),
                 )
             )
+            if len(articles) >= limit:
+                break
         return dedup_articles(articles, limit=limit)
 
 
@@ -217,8 +224,55 @@ class GoogleNewsAdapter(RssFeedAdapter):
         return raw_url
 
 
+class HackerNewsAdapter(RssFeedAdapter):
+    """Adapter for Hacker News RSS and hnrss.org feeds."""
+
+    source_type = "hacker_news"
+    default_timeout = 20.0
+
+    @classmethod
+    def matches(cls, source: dict[str, Any]) -> bool:
+        url = str(source.get("url") or "").lower()
+        return (
+            source.get("source_type") == "hacker_news"
+            or url.startswith("hacker-news://")
+            or "news.ycombinator.com/rss" in url
+            or "hnrss.org/" in url
+        )
+
+    def build_url(self, source: dict[str, Any]) -> str:
+        raw_url = str(source.get("url") or "")
+        if raw_url.startswith("hacker-news://"):
+            feed = raw_url.removeprefix("hacker-news://").strip("/") or "frontpage"
+            if feed in {"top", "news"}:
+                return "https://news.ycombinator.com/rss"
+            return f"https://hnrss.org/{feed}"
+        return raw_url
+
+    async def fetch(
+        self,
+        source: dict[str, Any],
+        limit: int,
+        *,
+        timeout: float | None = None,
+        extract_content: ContentExtractor | None = None,
+    ) -> list[Article]:
+        normalized = {
+            **source,
+            "name": source.get("name") or "Hacker News",
+            "category": source.get("category") or "technology",
+        }
+        return await super().fetch(
+            normalized,
+            limit,
+            timeout=timeout or self.default_timeout,
+            extract_content=extract_content,
+        )
+
+
 ADAPTER_REGISTRY: list[type[SourceAdapter]] = [
     GoogleNewsAdapter,
+    HackerNewsAdapter,
     RssFeedAdapter,
 ]
 
